@@ -1,11 +1,12 @@
 'use client'
+import { Suspense } from 'react'
 import { useState, useEffect, useCallback } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { createClient } from '../../../lib/supabase'
 import { getTheme, styles } from '../../../lib/theme'
 import LoadingSpinner from '../../../components/LoadingSpinner'
 
-export default function EditSession() {
+function EditSessionInner() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const sessionId = searchParams.get('id')
@@ -50,11 +51,8 @@ export default function EditSession() {
       if (!sessionId) { router.push('/dashboard'); return }
 
       const { data: sessions } = await supabase
-        .from('sessions')
-        .select('*')
-        .eq('id', sessionId)
-        .eq('organizer_id', user.id)
-        .limit(1)
+        .from('sessions').select('*')
+        .eq('id', sessionId).eq('organizer_id', user.id).limit(1)
 
       if (!sessions || sessions.length === 0) { router.push('/dashboard'); return }
       const s = sessions[0]
@@ -74,8 +72,7 @@ export default function EditSession() {
         setDate(dt.toISOString().split('T')[0])
         setTime(dt.toTimeString().slice(0, 5))
       } else {
-        setDate('')
-        setTime('')
+        setDate(''); setTime('')
       }
 
       const { data: groups } = await supabase
@@ -86,25 +83,16 @@ export default function EditSession() {
       const { data: gPlayers } = await supabase
         .from('group_players')
         .select('id, player_id, players(id, display_name, email, phone, dupr_rating_doubles)')
-        .eq('group_id', groups?.[0]?.id)
-        .eq('status', 'active')
+        .eq('group_id', groups?.[0]?.id).eq('status', 'active')
       setGroupPlayers(gPlayers || [])
 
-      // always fetch fresh session players
       const { data: sPlayers } = await supabase
-        .from('session_players')
-        .select('player_id, status')
-        .eq('session_id', sessionId)
-        .neq('status', 'withdrawn')
+        .from('session_players').select('player_id, status')
+        .eq('session_id', sessionId).neq('status', 'withdrawn')
+      setSelectedPlayers(sPlayers?.map(sp => sp.player_id) || [])
 
-      const freshSelected = sPlayers?.map(sp => sp.player_id) || []
-      setSelectedPlayers(freshSelected)
-
-    } catch (err) {
-      console.error('Load error:', err)
-    } finally {
-      setLoading(false)
-    }
+    } catch (err) { console.error('Load error:', err) }
+    finally { setLoading(false) }
   }, [sessionId, router])
 
   useEffect(() => {
@@ -132,82 +120,43 @@ export default function EditSession() {
 
   async function handleSave(e) {
     e.preventDefault()
-    if (!sessionId) { setError('Session ID missing — please go back and try again'); return }
+    if (!sessionId) { setError('Session ID missing'); return }
     if (!title.trim()) { setError('Session name is required'); return }
-    setSaving(true)
-    setError('')
+    setSaving(true); setError('')
     try {
       const supabase = createClient()
       const { data: { user } } = await supabase.auth.getUser()
-
       let scheduledAt = null
       if (date) {
         const dt = time ? new Date(`${date}T${time}`) : new Date(date)
         scheduledAt = dt.toISOString()
       }
-
-      // update session details
-      const { error: sErr } = await supabase
-        .from('sessions')
-        .update({
-          title: title.trim(),
-          location: location.trim() || null,
-          scheduled_at: scheduledAt,
-          num_courts: numCourts,
-          players_per_court: playersPerCourt,
-          score_format: scoreFormat,
-          time_limit_minutes: scoreFormat === 'timed' ? timeLimitMinutes : null,
-          movement_mode: movementMode,
-          late_arrival_mode: lateArrivalMode,
-          is_dupr_rated: isDuprRated,
-          submit_to_dupr: isDuprRated,
-        })
-        .eq('id', sessionId)
-        .eq('organizer_id', user.id)
+      const { error: sErr } = await supabase.from('sessions').update({
+        title: title.trim(), location: location.trim() || null,
+        scheduled_at: scheduledAt, num_courts: numCourts,
+        players_per_court: playersPerCourt, score_format: scoreFormat,
+        time_limit_minutes: scoreFormat === 'timed' ? timeLimitMinutes : null,
+        movement_mode: movementMode, late_arrival_mode: lateArrivalMode,
+        is_dupr_rated: isDuprRated, submit_to_dupr: isDuprRated,
+      }).eq('id', sessionId).eq('organizer_id', user.id)
 
       if (sErr) { setError(sErr.message); setSaving(false); return }
 
-      // wipe ALL existing session_players for this session
       const { error: delErr } = await supabase
-        .from('session_players')
-        .delete()
-        .eq('session_id', sessionId)
+        .from('session_players').delete().eq('session_id', sessionId)
+      if (delErr) { setError('Could not update players: ' + delErr.message); setSaving(false); return }
 
-      if (delErr) {
-        console.error('Delete error:', delErr)
-        setError('Could not update players: ' + delErr.message)
-        setSaving(false)
-        return
-      }
-
-      // re-insert only the currently selected players
       if (selectedPlayers.length > 0) {
-        const playerInserts = selectedPlayers.map(playerId => {
-          const gp = groupPlayers.find(p => p.player_id === playerId)
-          return {
-            session_id: sessionId,
-            player_id: playerId,
-            status: 'confirmed',
-            dupr_rating_at_signup: gp?.players?.dupr_rating_doubles || null,
-          }
-        })
-        const { error: insErr } = await supabase
-          .from('session_players')
-          .insert(playerInserts)
-
-        if (insErr) {
-          console.error('Insert error:', insErr)
-          setError('Could not save players: ' + insErr.message)
-          setSaving(false)
-          return
-        }
+        const { error: insErr } = await supabase.from('session_players').insert(
+          selectedPlayers.map(playerId => {
+            const gp = groupPlayers.find(p => p.player_id === playerId)
+            return { session_id: sessionId, player_id: playerId, status: 'confirmed', dupr_rating_at_signup: gp?.players?.dupr_rating_doubles || null }
+          })
+        )
+        if (insErr) { setError('Could not save players: ' + insErr.message); setSaving(false); return }
       }
-
       router.push('/dashboard')
-    } catch (err) {
-      setError(err.message)
-      setSaving(false)
-    }
+    } catch (err) { setError(err.message); setSaving(false) }
   }
 
   async function handleDelete() {
@@ -241,12 +190,11 @@ export default function EditSession() {
       </nav>
 
       <div style={styles.body()}>
-
         {isReady && (
           <div style={{ background: t.accentBg, border: `1px solid ${t.accentBorder}`, borderRadius: 12, padding: '14px 16px', marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
             <div>
               <div style={{ color: t.accentText, fontSize: 13, fontWeight: 700, marginBottom: 2 }}>Ready to start!</div>
-              <div style={{ color: t.accentText, fontSize: 11, opacity: 0.8 }}>You have a name and {selectedPlayers.length} players. Save or start when ready.</div>
+              <div style={{ color: t.accentText, fontSize: 11, opacity: 0.8 }}>You have a name and {selectedPlayers.length} players.</div>
             </div>
             <div style={{ width: 8, height: 8, borderRadius: '50%', background: t.accent, flexShrink: 0 }}/>
           </div>
@@ -256,7 +204,6 @@ export default function EditSession() {
         <p style={{ color: t.textMuted, fontSize: 13, marginBottom: 24 }}>{group?.name}</p>
 
         <form onSubmit={handleSave}>
-
           <label style={styles.fieldLabel(t)}>SESSION NAME</label>
           <input style={{ ...styles.input(t), marginBottom: 16 }} placeholder="e.g. Tuesday Open Play" value={title} onChange={e => setTitle(e.target.value)} required/>
 
@@ -279,14 +226,13 @@ export default function EditSession() {
               <div style={{ color: t.text, fontSize: 13, fontWeight: 700, marginBottom: 3 }}>DUPR Rated</div>
               <div style={{ color: t.textMuted, fontSize: 11 }}>Results submitted to DUPR after session</div>
             </div>
-            <div style={{ width: 40, height: 22, background: isDuprRated ? t.toggleOn : t.toggleOff, borderRadius: 11, position: 'relative', flexShrink: 0, transition: 'background 0.2s' }}>
+            <div style={{ width: 40, height: 22, background: isDuprRated ? t.toggleOn : t.toggleOff, borderRadius: 11, position: 'relative', flexShrink: 0 }}>
               <div style={{ width: 16, height: 16, background: isDuprRated ? t.toggleThumbOn : t.toggleThumbOff, borderRadius: '50%', position: 'absolute', top: 3, left: isDuprRated ? 'auto' : 3, right: isDuprRated ? 3 : 'auto' }}/>
             </div>
           </div>
 
           <div style={{ borderTop: `1px solid ${t.divider}`, marginBottom: 20 }}/>
           <div style={styles.sectionLabel(t)}>COURT SETUP</div>
-
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
             {[
               { label: 'NUMBER OF COURTS', val: numCourts, set: setNumCourts, min: 1, max: 20 },
@@ -391,10 +337,17 @@ export default function EditSession() {
           <button type="button" onClick={handleDelete} style={styles.cancelBtn(t)}>
             Delete this session
           </button>
-
         </form>
       </div>
       <style>{`* { box-sizing: border-box; } input::placeholder { color: ${t.inputPlaceholder}; } input:focus { border-color: ${t.accent} !important; outline: none; } select:focus { border-color: ${t.accent} !important; outline: none; }`}</style>
     </main>
+  )
+}
+
+export default function EditSession() {
+  return (
+    <Suspense fallback={<div style={{ minHeight: '100vh', background: '#111', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#c8f135', fontFamily: 'sans-serif', fontSize: 13 }}>Loading...</div>}>
+      <EditSessionInner />
+    </Suspense>
   )
 }
